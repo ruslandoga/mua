@@ -23,11 +23,7 @@ if :mailpit in include do
       :ok
 
     {:error, {:failed_connect, [_to_address, {:inet, [:inet], :econnrefused}]}} ->
-      shell.error("""
-      To enable Mailpit tests, start the local container with the following command:
-
-          docker run -d --rm -p 1025:1025 -p 8025:8025 -e "MP_SMTP_AUTH_ACCEPT_ANY=1" -e "MP_SMTP_AUTH_ALLOW_INSECURE=1" --name mailpit axllent/mailpit
-      """)
+      shell.error("Start Mailpit with the Docker command in the Usage section of README.md.")
   end
 end
 

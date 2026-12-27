@@ -46,26 +46,29 @@ defmodule Mua do
   end
 
   @doc """
-  Utility function to send a message to a list of recipients on a host.
+  Sends a message to one or more recipients. By default, Mua connects to the
+  given host. Set `:mx` to `true` to look up the mail servers for a domain.
 
-      # sending via a relay
+      # Send through a relay.
       {:ok, _receipt} =
         easy_send(
-          _host = "icloud.com",
-          _sender = "ruslandoga+mua@icloud.com",
-          _recipients = ["support@gmail.com"],
+          _host = "smtp.example.com",
+          _sender = "sender@example.com",
+          _recipients = ["reader@example.org"],
           _message = "Date: Sat, 24 Jun 2023 13:43:57 +0000\\r\\n...",
-          auth: [username: "ruslandoga+mua@icloud.com", password: "some-app-password"],
-          port: 587
+          auth: [username: "sender@example.com", password: "some-app-password"],
+          protocol: :ssl,
+          port: 465
         )
 
-      # sending directly (usually requires SPF/DKIM/DMARC on the sender domain)
+      # Send directly to the recipient domain's mail servers.
       {:ok, _receipt} =
         easy_send(
-          _host = "gmail.com",
-          _sender = "ruslandoga+mua@domain.com",
-          _recipients = ["support@gmail.com"],
+          _host = "example.org",
+          _sender = "sender@example.com",
+          _recipients = ["reader@example.org"],
           _message = "Date: Sat, 24 Jun 2023 13:43:57 +0000\\r\\n...",
+          mx: true,
           port: 25
         )
 
