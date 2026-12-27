@@ -2,20 +2,15 @@
 
 [![Documentation badge](https://img.shields.io/badge/Documentation-ff69b4)](https://hexdocs.pm/mua)
 [![Hex.pm badge](https://img.shields.io/badge/Package%20on%20hex.pm-informational)](https://hex.pm/packages/mua)
-[![Coverage Status](https://coveralls.io/repos/github/ruslandoga/mua/badge.svg?branch=coveralls)](https://coveralls.io/github/ruslandoga/mua?branch=coveralls)
+[![Coverage Status](https://coveralls.io/repos/github/ruslandoga/mua/badge.svg?branch=master)](https://coveralls.io/github/ruslandoga/mua?branch=master)
 
-Minimal SMTP client (aka Mail user agent).
+Mua is a minimal SMTP client for Elixir. It sends mail directly to a recipient’s mail server or through a relay. It runs in the calling process.
 
-Can be used with [Bamboo](https://github.com/ruslandoga/bamboo_mua) and [Swoosh.](https://hexdocs.pm/swoosh/Swoosh.Adapters.Mua.html)
-
-### Features
-
-- Direct messaging (no relays)
-- Indirect messaging (relays)
-- Minimal API
-- Processless
+You can use Mua with [Bamboo](https://github.com/ruslandoga/bamboo_mua) and [Swoosh](https://hexdocs.pm/swoosh/Swoosh.Adapters.Mua.html).
 
 ## Installation
+
+Add Mua to your dependencies in `mix.exs`. Mua requires Elixir 1.13 or later.
 
 ```elixir
 defp deps do
@@ -27,14 +22,15 @@ end
 
 ## Usage
 
-This demo will use [Mailpit:](https://github.com/axllent/mailpit)
+Start [Mailpit](https://github.com/axllent/mailpit) to capture the example messages locally. Open [the inbox](http://localhost:8025) to see them.
 
 ```console
-$ docker run -d --rm -p 1025:1025 -p 8025:8025 -e "MP_SMTP_AUTH_ACCEPT_ANY=1" -e "MP_SMTP_AUTH_ALLOW_INSECURE=1" --name mailpit axllent/mailpit
-$ open http://localhost:8025
+$ docker run -d --rm -p 127.0.0.1:1025:1025 -p 127.0.0.1:8025:8025 -e "MP_SMTP_AUTH_ACCEPT_ANY=1" -e "MP_SMTP_AUTH_ALLOW_INSECURE=1" --name mailpit axllent/mailpit
 ```
 
-High-level API:
+### Send a message
+
+`Mua.easy_send/5` connects to the host you pass in. To look up the recipient domain’s mail servers for direct delivery, pass the domain as the host and set `mx: true`.
 
 ```elixir
 message = """
@@ -58,21 +54,25 @@ like and subscribe
   )
 ```
 
-Low-level API:
+### Run individual SMTP commands
+
+After a STARTTLS upgrade, send `EHLO` again to find out which authentication methods the server offers over TLS.
 
 ```elixir
 {:ok, socket, _banner} = Mua.connect(:tcp, "localhost", _port = 1025)
-{:ok, extensions} = Mua.ehlo(socket, _sending_domain = "github.com")
+{:ok, extensions} = Mua.ehlo(socket, "github.com")
 
-{:ok, socket} =
+{socket, extensions} =
   if "STARTTLS" in extensions do
-    Mua.starttls(socket, "localhost")
+    {:ok, socket} = Mua.starttls(socket, "localhost")
+    {:ok, extensions} = Mua.ehlo(socket, "github.com")
+    {socket, extensions}
   else
-    {:ok, socket}
+    {socket, extensions}
   end
 
-:plain = Mua.pick_auth_method(extensions)
-:ok = Mua.auth(socket, :plain, username: "username", password: "password")
+method = Mua.pick_auth_method(extensions)
+:ok = Mua.auth(socket, method, username: "username", password: "password")
 
 :ok = Mua.mail_from(socket, "mua@github.com")
 :ok = Mua.rcpt_to(socket, "receiver@mailpit.example")
@@ -88,5 +88,10 @@ message =
   """
 
 {:ok, _receipt} = Mua.data(socket, message)
+:ok = Mua.quit(socket)
 :ok = Mua.close(socket)
 ```
+
+## Tests
+
+Run `mix deps.get` and `mix test` for the local tests. With Mailpit running as shown above, run `mix test --include mailpit` to include the SMTP integration tests used in CI.
