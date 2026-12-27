@@ -28,7 +28,11 @@ Triage issues only. If a number is ambiguous, check it with `gh pr view "$number
 
 ## Wayfinding operations
 
-For `/wayfinder`, create a map issue with the `wayfinder:map` label and sections for notes, decisions so far, and open questions (fog). Link each ticket as a sub-issue and label it `wayfinder:research`, `wayfinder:prototype`, `wayfinder:grilling`, or `wayfinder:task`.
+Before starting `/wayfinder`, run `gh label list --search "wayfinder:"`. Create any of the five labels below that are missing with `gh label create "$label"`.
+
+Create a map issue with the `wayfinder:map` label and sections for notes, decisions so far, and open questions (fog). Link each ticket as a sub-issue and label it `wayfinder:research`, `wayfinder:prototype`, `wayfinder:grilling`, or `wayfinder:task`.
+
+If several sessions share a map, designate one session to assign tickets and update the map. Before assigning work, restore any missing decisions from the resolution comments on closed tickets.
 
 Take the first open, unassigned ticket in map order with no open blockers.
 
@@ -38,4 +42,6 @@ gh api --paginate "repos/{owner}/{repo}/issues/$map/sub_issues" \
 ```
 
 If links are in the issue descriptions, check the task list and blocker lines instead.
-Claim the ticket with `gh issue edit "$number" --add-assignee @me` before starting work. Post the answer, close the ticket, then add a summary and link under `## Decisions so far` in the map.
+Assign the ticket with `gh issue edit "$number" --add-assignee "$login"` (use `@me` for yourself). Give each ticket to one session and confirm the assignment before work starts.
+
+Post the answer on the ticket. Add a summary and link under `## Decisions so far` in the map, then close the ticket to unblock dependent work.
