@@ -12,10 +12,13 @@ defmodule Mua do
   @type error :: {:error, Mua.SMTPError.t() | Mua.TransportError.t()}
   @type auth_method :: :login | :plain
   @type auth_credentials :: [username: String.t(), password: String.t()]
-  @type address_option ::
-          {:inet4, boolean()} | {:inet6, boolean()} | {:inet_backend, :inet | :socket}
-  @type tcp_option :: :gen_tcp.connect_option() | address_option()
-  @type tls_option :: :ssl.tls_client_option() | tcp_option() | {:hostname, String.t()}
+  @type address_option :: {:inet4, boolean()} | {:inet6, boolean()}
+  @type tcp_option :: :gen_tcp.connect_option() | address_option() | {:inet_backend, :inet}
+  @type tls_option ::
+          :ssl.tls_client_option()
+          | tcp_option()
+          | {:inet_backend, :socket}
+          | {:hostname, String.t()}
   @type option ::
           {:timeout, timeout}
           | {:mx, boolean}
@@ -26,9 +29,6 @@ defmodule Mua do
           | {:ssl, [tls_option()]}
 
   @default_timeout :timer.seconds(30)
-
-  # gen_tcp returns a port with the inet backend and an $inet tuple with the socket backend.
-  defguardp is_tcp(socket) when is_port(socket) or elem(socket, 0) == :"$inet"
 
   # We use lettre's limit for the whole reply because some servers send
   # lines longer than the 512 bytes specified in RFC 5321.
@@ -168,7 +168,7 @@ defmodule Mua do
   defp greet(socket, host, helo, ssl_opts, timeout) do
     close_on_error(socket, fn ->
       with {:ok, exts} <- ehlo_or_helo(socket, helo, timeout) do
-        if is_tcp(socket) and "STARTTLS" in exts do
+        if is_port(socket) and "STARTTLS" in exts do
           with {:ok, tls} <- starttls(socket, host, ssl_opts, timeout) do
             greet(tls, host, helo, ssl_opts, timeout)
           end
@@ -190,6 +190,9 @@ defmodule Mua do
   @doc """
   Connects to an SMTP server and receives its banner.
 
+  Plain TCP connections require the `:inet` backend and return a port.
+  Direct TLS connections support both `:inet` and `:socket`.
+
   IP addresses use their own address family. For hostnames, set `:inet6` to
   `true` to try IPv6 first. Set `:inet4` to `false` to disable the fallback.
   When connecting to an IP tuple with TLS, pass the server name in `:hostname`.
@@ -207,7 +210,7 @@ defmodule Mua do
           {:ok, :ssl.sslsocket(), banner :: String.t()} | error
   def connect(protocol, host, port, opts \\ [], timeout \\ @default_timeout) do
     address = if is_binary(host), do: String.to_charlist(host), else: host
-    {backend, opts} = Keyword.split(opts, [:inet_backend])
+    {backend, opts} = split_backend(protocol, opts)
     {transport, connect_opts} = connect_options(protocol, host, opts)
 
     connect = fn family ->
@@ -228,6 +231,15 @@ defmodule Mua do
       {:error, reason} -> transport_error(reason)
     end
   end
+
+  defp split_backend(:tcp, opts) do
+    case Keyword.pop(opts, :inet_backend, :inet) do
+      {:inet, opts} -> {[inet_backend: :inet], opts}
+      _ -> raise ArgumentError, "TCP connections require inet_backend: :inet"
+    end
+  end
+
+  defp split_backend(:ssl, opts), do: Keyword.split(opts, [:inet_backend])
 
   defp connect_options(protocol, host, opts) do
     opts =
@@ -309,7 +321,7 @@ defmodule Mua do
 
   """
   @spec close(socket) :: :ok | {:error, Mua.TransportError.t()}
-  def close(socket) when is_tcp(socket), do: :gen_tcp.close(socket)
+  def close(socket) when is_port(socket), do: :gen_tcp.close(socket)
 
   def close(socket) do
     case :ssl.close(socket) do
@@ -391,7 +403,7 @@ defmodule Mua do
   """
   @spec starttls(:gen_tcp.socket(), host, [tls_option()], timeout) ::
           {:ok, :ssl.sslsocket()} | error
-  def starttls(socket, address, opts \\ [], timeout \\ @default_timeout) when is_tcp(socket) do
+  def starttls(socket, address, opts \\ [], timeout \\ @default_timeout) when is_port(socket) do
     ssl_opts = Mua.SSL.opts(address, socket_opts(opts))
     send_opts = Keyword.take(opts, [:send_timeout, :send_timeout_close])
 
@@ -610,7 +622,7 @@ defmodule Mua do
 
   @compile inline: [send: 2]
   defp send(socket, data) do
-    transport_mod = if is_tcp(socket), do: :gen_tcp, else: :ssl
+    transport_mod = if is_port(socket), do: :gen_tcp, else: :ssl
 
     case transport_mod.send(socket, data) do
       :ok -> :ok
@@ -619,7 +631,7 @@ defmodule Mua do
   end
 
   @compile inline: [recv: 3]
-  defp recv(socket, size, timeout) when is_tcp(socket), do: :gen_tcp.recv(socket, size, timeout)
+  defp recv(socket, size, timeout) when is_port(socket), do: :gen_tcp.recv(socket, size, timeout)
   defp recv(socket, size, timeout), do: :ssl.recv(socket, size, timeout)
 
   defp recv_all(socket, timeout) do

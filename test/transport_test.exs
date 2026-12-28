@@ -11,11 +11,22 @@ defmodule Mua.TransportTest do
     assert opts[:send_timeout_close]
   end
 
-  test "the socket backend supports SMTP commands and explicit send options" do
-    opts = [inet_backend: :socket, send_timeout: 5000, send_timeout_close: false]
+  test "TCP respects explicit send options" do
+    opts = [inet_backend: :inet, send_timeout: 5000, send_timeout_close: false]
     actual = connect(listen(@ipv4), "127.0.0.1", opts)
     assert actual[:send_timeout] == 5000
     assert actual[:send_timeout_close] == false
+  end
+
+  test "TCP rejects the socket backend before connecting" do
+    listener = listen(@ipv4)
+    {:ok, port} = :inet.port(listener)
+
+    assert_raise ArgumentError, ~r/inet_backend: :inet/, fn ->
+      Mua.connect(:tcp, @ipv4, port, [inet_backend: :socket], @timeout)
+    end
+
+    assert {:error, :timeout} = :gen_tcp.accept(listener, 0)
   end
 
   test "IPv4 literals ignore address family preferences for hostnames" do
@@ -69,7 +80,7 @@ defmodule Mua.TransportTest do
       end)
 
     assert {:ok, socket, _} = Mua.connect(:tcp, host, port, opts, @timeout)
-    if opts[:inet_backend] == :socket, do: refute(is_port(socket))
+    assert is_port(socket)
     {:ok, actual} = :inet.getopts(socket, [:send_timeout, :send_timeout_close])
     assert :ok = Mua.noop(socket, @timeout)
     assert :ok = Mua.close(socket)
