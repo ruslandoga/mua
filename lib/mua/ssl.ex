@@ -13,7 +13,7 @@ defmodule Mua.SSL do
     hostname(address, opts)
     |> default_opts()
     |> Keyword.merge(opts)
-    |> Keyword.drop([:hostname, :timeout, :inet4, :inet6])
+    |> Keyword.drop([:hostname, :timeout, :inet6])
     |> add_verify_opts()
     |> remove_incompatible_opts()
     |> add_ciphers_opt()
@@ -61,35 +61,8 @@ defmodule Mua.SSL do
   end
 
   defp add_customize_hostname_check(opts) do
-    Keyword.put_new_lazy(opts, :customize_hostname_check, fn ->
-      [match_fun: hostname_match_fun()]
-    end)
-  end
-
-  if System.otp_release() < "27" do
-    # Older OTP versions pass IP literals as DNS names to the matcher.
-    defp hostname_match_fun do
-      match = :public_key.pkix_verify_hostname_match_fun(:https)
-
-      fn
-        {:dns_id, host}, {:iPAddress, bytes} ->
-          case :inet.parse_strict_address(host) do
-            {:ok, ip} -> ip_bytes(ip) == bytes
-            {:error, _} -> :default
-          end
-
-        reference, presented ->
-          match.(reference, presented)
-      end
-    end
-
-    defp ip_bytes({a, b, c, d}), do: [a, b, c, d]
-
-    defp ip_bytes({a, b, c, d, e, f, g, h}) do
-      :binary.bin_to_list(<<a::16, b::16, c::16, d::16, e::16, f::16, g::16, h::16>>)
-    end
-  else
-    defp hostname_match_fun, do: :public_key.pkix_verify_hostname_match_fun(:https)
+    match_fun = :public_key.pkix_verify_hostname_match_fun(:https)
+    Keyword.put_new(opts, :customize_hostname_check, match_fun: match_fun)
   end
 
   defp add_ciphers_opt(opts) do

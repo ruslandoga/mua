@@ -37,6 +37,22 @@ defmodule MuaTest do
       assert {:error, :timeout} = :gen_tcp.accept(ctx.listener, 0)
     end
 
+    test "invalid TLS options fail before sending STARTTLS", ctx do
+      {:ok, socket} = :gen_tcp.connect(ctx.host, ctx.port, mode: :binary, active: false)
+      {:ok, peer} = :gen_tcp.accept(ctx.listener)
+
+      assert_raise ArgumentError, ~r/no supported default cipher suites/, fn ->
+        Mua.starttls(socket, "localhost", [versions: [:"tlsv1.1"]], 1000)
+      end
+
+      assert_raise ArgumentError, ~r/complete TLS handshake/, fn ->
+        Mua.starttls(socket, "localhost", [handshake: :hello], 1000)
+      end
+
+      :ok = :gen_tcp.shutdown(socket, :write)
+      assert {:error, :closed} = :gen_tcp.recv(peer, 0, 1000)
+    end
+
     test "low-level commands reject line breaks without writing to the socket", ctx do
       {:ok, socket} = :gen_tcp.connect(ctx.host, ctx.port, mode: :binary, active: false)
       {:ok, peer} = :gen_tcp.accept(ctx.listener)
@@ -133,92 +149,84 @@ defmodule MuaTest do
     assert Exception.message(Mua.SMTPError.exception(code: 123, lines: ["a\n", "b"])) == "a\nb"
   end
 
-  describe "TLS cipher suites" do
-    test "TLS 1.2 uses OTP defaults with ECDHE and authenticated encryption" do
-      suites = Mua.SSL.opts("smtp.example.com", versions: [:"tlsv1.2"])[:ciphers]
-      defaults = :ssl.cipher_suites(:default, :"tlsv1.2")
+  test "default cipher suites match the requested TLS versions" do
+    host = "smtp.example.com"
+    tls12 = Mua.SSL.opts(host, versions: [:"tlsv1.2"])[:ciphers]
+    tls13 = Mua.SSL.opts(host, versions: [:"tlsv1.3"])[:ciphers]
 
-      assert Enum.any?(suites, &(&1.key_exchange == :ecdhe_rsa and &1.cipher == :aes_128_gcm))
-      assert Enum.any?(suites, &(&1.key_exchange == :ecdhe_ecdsa and &1.cipher == :aes_128_gcm))
+    assert Mua.SSL.opts(host)[:ciphers] == tls13 ++ tls12
+    assert Enum.any?(tls12, &(&1.key_exchange == :ecdhe_rsa))
+    assert Enum.any?(tls12, &(&1.key_exchange == :ecdhe_ecdsa))
+    assert Enum.any?(tls13, &(&1.cipher == :aes_128_gcm))
 
-      for suite <- suites do
-        assert suite in defaults
-        assert suite.key_exchange in [:ecdhe_rsa, :ecdhe_ecdsa]
-        assert suite.mac == :aead
-        refute suite.cipher in [:aes_128_ccm_8, :aes_256_ccm_8]
-      end
+    assert tls12 -- :ssl.cipher_suites(:default, :"tlsv1.2") == []
+    assert tls13 -- :ssl.cipher_suites(:exclusive, :"tlsv1.3") == []
+
+    for suite <- tls12 do
+      assert suite.key_exchange in [:ecdhe_rsa, :ecdhe_ecdsa]
+      assert suite.mac == :aead
     end
 
-    test "TLS 1.3 uses only TLS 1.3 suites from the OTP defaults" do
-      suites = Mua.SSL.opts("smtp.example.com", versions: [:"tlsv1.3"])[:ciphers]
-      defaults = :ssl.cipher_suites(:default, :"tlsv1.3")
-      exclusive = :ssl.cipher_suites(:exclusive, :"tlsv1.3")
-
-      assert Enum.any?(suites, &(&1.cipher == :aes_128_gcm))
-
-      for suite <- suites do
-        assert suite in defaults
-        assert suite in exclusive
-        refute suite.cipher == :aes_128_ccm_8
-      end
-    end
-
-    test "the default list combines both versions without duplicates" do
-      tls13 = Mua.SSL.opts("smtp.example.com", versions: [:"tlsv1.3"])[:ciphers]
-      tls12 = Mua.SSL.opts("smtp.example.com", versions: [:"tlsv1.2"])[:ciphers]
-
-      assert Mua.SSL.opts("smtp.example.com")[:ciphers] == tls13 ++ tls12
-    end
-
-    test "an explicit cipher list takes precedence" do
-      suites = [~c"TLS_AES_128_GCM_SHA256"]
-      assert Mua.SSL.opts("smtp.example.com", ciphers: suites)[:ciphers] == suites
-    end
-
-    test "raises when the requested versions have no matching suites" do
-      assert_raise ArgumentError, ~r/no supported default cipher suites/, fn ->
-        Mua.SSL.opts("smtp.example.com", versions: [:"tlsv1.1"])
-      end
-    end
+    refute Enum.any?(tls12 ++ tls13, &(&1.cipher in [:aes_128_ccm_8, :aes_256_ccm_8]))
   end
 
-  test "default TLS options leave chain validation to OTP" do
-    opts = Mua.SSL.opts("smtp.example.com")
-
-    assert opts[:verify] == :verify_peer
-    assert opts[:server_name_indication] == ~c"smtp.example.com"
-    assert opts[:versions] == [:"tlsv1.3", :"tlsv1.2"]
-    assert opts[:depth] == 4
-    assert opts[:secure_renegotiate]
-    assert opts[:reuse_sessions]
-    assert is_function(opts[:customize_hostname_check][:match_fun], 2)
-    refute Keyword.has_key?(opts, :partial_chain)
-
-    assert_default_trust_store(opts)
-  end
-
-  if System.otp_release() >= "25" do
-    defp assert_default_trust_store(opts) do
-      assert [_ | _] = opts[:cacerts]
-      assert opts[:cacerts] == :public_key.cacerts_get()
-    end
-  else
-    defp assert_default_trust_store(opts) do
-      assert opts[:cacertfile] == CAStore.file_path()
-    end
-  end
-
-  test "caller-supplied trust and verification options are preserved" do
+  test "explicit cipher and trust options take precedence" do
     opts = [
+      ciphers: [~c"TLS_AES_128_GCM_SHA256"],
       cacertfile: "custom.pem",
-      partial_chain: fn _ -> :unknown_ca end,
-      customize_hostname_check: [match_fun: fn _, _ -> :default end]
+      partial_chain: fn _ -> :unknown_ca end
     ]
 
     actual = Mua.SSL.opts("smtp.example.com", opts)
-
-    for {key, value} <- opts, do: assert(actual[key] == value)
+    assert Keyword.take(actual, Keyword.keys(opts)) == opts
     refute Keyword.has_key?(actual, :cacerts)
+  end
+
+  if System.otp_release() >= "25" do
+    test "default ssl opts post v25" do
+      assert [
+               {:ciphers, _},
+               {:customize_hostname_check, [match_fun: match_fun]},
+               {:cacerts, cacerts},
+               {:server_name_indication, ~c"smtp.gmail.com"},
+               {:versions, [:"tlsv1.3", :"tlsv1.2"]},
+               {:verify, :verify_peer},
+               {:depth, 4},
+               {:secure_renegotiate, true},
+               {:reuse_sessions, true}
+             ] = Mua.SSL.opts("smtp.gmail.com")
+
+      assert String.ends_with?(
+               inspect(match_fun),
+               ":public_key.pkix_verify_hostname_match_fun/1>"
+             )
+
+      refute Enum.empty?(cacerts)
+      assert cacerts == :public_key.cacerts_get()
+    end
+  end
+
+  if System.otp_release() < "25" do
+    test "default ssl opts pre v25" do
+      assert [
+               {:ciphers, _},
+               {:customize_hostname_check, [match_fun: match_fun]},
+               {:cacertfile, cacertfile},
+               {:server_name_indication, ~c"smtp.gmail.com"},
+               {:versions, [:"tlsv1.3", :"tlsv1.2"]},
+               {:verify, :verify_peer},
+               {:depth, 4},
+               {:secure_renegotiate, true},
+               {:reuse_sessions, true}
+             ] = Mua.SSL.opts("smtp.gmail.com")
+
+      assert String.ends_with?(
+               inspect(match_fun),
+               ":public_key.pkix_verify_hostname_match_fun/1>"
+             )
+
+      assert cacertfile == CAStore.file_path()
+    end
   end
 
   test "ssl opts when host is ip addr" do
@@ -227,7 +235,7 @@ defmodule MuaTest do
                  fn -> Mua.SSL.opts({127, 0, 0, 1}) end
 
     opts = Mua.SSL.opts({127, 0, 0, 1}, hostname: "smtp.gmail.com")
-    assert Keyword.fetch!(opts, :server_name_indication) == ~c"smtp.gmail.com"
     refute Keyword.has_key?(opts, :hostname)
+    assert Keyword.fetch!(opts, :server_name_indication) == ~c"smtp.gmail.com"
   end
 end
