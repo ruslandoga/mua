@@ -2,8 +2,7 @@
 
 ## Unreleased
 
-- Filter OTP's defaults to require ECDHE and authenticated encryption for TLS 1.2. Exclude CCM suites with short tags for TLS 1.2 and 1.3. If no suites match, Mua raises `ArgumentError` before sending `STARTTLS`. You can still set `:ciphers` explicitly. https://github.com/ruslandoga/mua/pull/62
-- Let OTP validate certificate chains and cache CA files. If you trust only an intermediate CA, supply its root or a `:partial_chain` callback. Mua now ignores the `:persistent_term` setting. https://github.com/ruslandoga/mua/pull/62
+- restrict default TLS cipher suites and let OTP validate certificate chains https://github.com/ruslandoga/mua/pull/62
 
 ## v0.2.7 (2026-12-28)
 
