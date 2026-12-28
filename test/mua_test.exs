@@ -182,56 +182,43 @@ defmodule MuaTest do
     end
   end
 
+  test "default TLS options leave chain validation to OTP" do
+    opts = Mua.SSL.opts("smtp.example.com")
+
+    assert opts[:verify] == :verify_peer
+    assert opts[:server_name_indication] == ~c"smtp.example.com"
+    assert opts[:versions] == [:"tlsv1.3", :"tlsv1.2"]
+    assert opts[:depth] == 4
+    assert opts[:secure_renegotiate]
+    assert opts[:reuse_sessions]
+    assert is_function(opts[:customize_hostname_check][:match_fun], 2)
+    refute Keyword.has_key?(opts, :partial_chain)
+
+    assert_default_trust_store(opts)
+  end
+
   if System.otp_release() >= "25" do
-    test "default ssl opts post v25" do
-      assert [
-               {:ciphers, _},
-               {:customize_hostname_check, [match_fun: match_fun]},
-               {:partial_chain, partial_chain},
-               {:cacerts, cacerts},
-               {:server_name_indication, ~c"smtp.gmail.com"},
-               {:versions, [:"tlsv1.3", :"tlsv1.2"]},
-               {:verify, :verify_peer},
-               {:depth, 4},
-               {:secure_renegotiate, true},
-               {:reuse_sessions, true}
-             ] = Mua.SSL.opts("smtp.gmail.com")
-
-      assert String.ends_with?(
-               inspect(match_fun),
-               ":public_key.pkix_verify_hostname_match_fun/1>"
-             )
-
-      assert String.ends_with?(inspect(partial_chain), "Mua.SSL.add_partial_chain_fun/1>")
-
-      refute Enum.empty?(cacerts)
-      assert cacerts == :public_key.cacerts_get()
+    defp assert_default_trust_store(opts) do
+      assert [_ | _] = opts[:cacerts]
+      assert opts[:cacerts] == :public_key.cacerts_get()
+    end
+  else
+    defp assert_default_trust_store(opts) do
+      assert opts[:cacertfile] == CAStore.file_path()
     end
   end
 
-  if System.otp_release() < "25" do
-    test "default ssl opts pre v25" do
-      assert [
-               {:ciphers, _},
-               {:customize_hostname_check, [match_fun: match_fun]},
-               {:partial_chain, partial_chain},
-               {:cacertfile, cacertfile},
-               {:server_name_indication, ~c"smtp.gmail.com"},
-               {:versions, [:"tlsv1.3", :"tlsv1.2"]},
-               {:verify, :verify_peer},
-               {:depth, 4},
-               {:secure_renegotiate, true},
-               {:reuse_sessions, true}
-             ] = Mua.SSL.opts("smtp.gmail.com")
+  test "caller-supplied trust and verification options are preserved" do
+    opts = [
+      cacertfile: "custom.pem",
+      partial_chain: fn _ -> :unknown_ca end,
+      customize_hostname_check: [match_fun: fn _, _ -> :default end]
+    ]
 
-      assert String.ends_with?(
-               inspect(match_fun),
-               ":public_key.pkix_verify_hostname_match_fun/1>"
-             )
+    actual = Mua.SSL.opts("smtp.example.com", opts)
 
-      assert String.ends_with?(inspect(partial_chain), "Mua.SSL.add_partial_chain_fun/1>")
-      assert String.ends_with?(cacertfile, "/lib/castore/priv/cacerts.pem")
-    end
+    for {key, value} <- opts, do: assert(actual[key] == value)
+    refute Keyword.has_key?(actual, :cacerts)
   end
 
   test "ssl opts when host is ip addr" do
@@ -241,5 +228,6 @@ defmodule MuaTest do
 
     opts = Mua.SSL.opts({127, 0, 0, 1}, hostname: "smtp.gmail.com")
     assert Keyword.fetch!(opts, :server_name_indication) == ~c"smtp.gmail.com"
+    refute Keyword.has_key?(opts, :hostname)
   end
 end

@@ -2,27 +2,18 @@
 # https://github.com/elixir-mint/mint/blob/v1.12.1/lib/mint/core/transport/ssl.ex
 defmodule Mua.SSL do
   @moduledoc false
-  require Record
 
   @default_versions [:"tlsv1.3", :"tlsv1.2"]
 
-  Record.defrecordp(
-    :certificate,
-    :Certificate,
-    Record.extract(:Certificate, from_lib: "public_key/include/OTP-PUB-KEY.hrl")
-  )
-
-  Record.defrecordp(
-    :tbs_certificate,
-    :OTPTBSCertificate,
-    Record.extract(:OTPTBSCertificate, from_lib: "public_key/include/OTP-PUB-KEY.hrl")
-  )
-
   def opts(address, opts \\ []) do
+    if {:handshake, :hello} in opts do
+      raise ArgumentError, "SMTP requires a complete TLS handshake, got handshake: :hello"
+    end
+
     hostname(address, opts)
     |> default_opts()
     |> Keyword.merge(opts)
-    |> Keyword.drop([:timeout, :inet6])
+    |> Keyword.drop([:hostname, :timeout, :inet4, :inet6])
     |> add_verify_opts()
     |> remove_incompatible_opts()
     |> add_ciphers_opt()
@@ -47,7 +38,6 @@ defmodule Mua.SSL do
     if verify == :verify_peer do
       opts
       |> add_cacerts()
-      |> add_partial_chain_fun()
       |> add_customize_hostname_check()
     else
       opts
@@ -71,8 +61,35 @@ defmodule Mua.SSL do
   end
 
   defp add_customize_hostname_check(opts) do
-    match_fun = :public_key.pkix_verify_hostname_match_fun(:https)
-    Keyword.put_new(opts, :customize_hostname_check, match_fun: match_fun)
+    Keyword.put_new_lazy(opts, :customize_hostname_check, fn ->
+      [match_fun: hostname_match_fun()]
+    end)
+  end
+
+  if System.otp_release() < "27" do
+    # Older OTP versions pass IP literals as DNS names to the matcher.
+    defp hostname_match_fun do
+      match = :public_key.pkix_verify_hostname_match_fun(:https)
+
+      fn
+        {:dns_id, host}, {:iPAddress, bytes} ->
+          case :inet.parse_strict_address(host) do
+            {:ok, ip} -> ip_bytes(ip) == bytes
+            {:error, _} -> :default
+          end
+
+        reference, presented ->
+          match.(reference, presented)
+      end
+    end
+
+    defp ip_bytes({a, b, c, d}), do: [a, b, c, d]
+
+    defp ip_bytes({a, b, c, d, e, f, g, h}) do
+      :binary.bin_to_list(<<a::16, b::16, c::16, d::16, e::16, f::16, g::16, h::16>>)
+    end
+  else
+    defp hostname_match_fun, do: :public_key.pkix_verify_hostname_match_fun(:https)
   end
 
   defp add_ciphers_opt(opts) do
@@ -141,133 +158,15 @@ defmodule Mua.SSL do
       try do
         Keyword.put(opts, :cacerts, :public_key.cacerts_get())
       rescue
-        _ ->
-          raise_on_missing_castore!()
-          Keyword.put(opts, :cacertfile, CAStore.file_path())
+        _ -> Keyword.put(opts, :cacertfile, default_cacertfile!())
       end
     end
   end
 
-  defp add_partial_chain_fun(opts) do
-    if Keyword.has_key?(opts, :partial_chain) do
-      opts
-    else
-      case Keyword.fetch(opts, :cacerts) do
-        {:ok, cacerts} ->
-          cacerts = decode_cacerts(cacerts)
-          fun = &partial_chain(cacerts, &1)
-          Keyword.put(opts, :partial_chain, fun)
-
-        :error ->
-          path = Keyword.fetch!(opts, :cacertfile)
-          cacerts = get_cacertfile(path)
-          fun = &partial_chain(cacerts, &1)
-          Keyword.put(opts, :partial_chain, fun)
-      end
-    end
-  end
-
-  defp get_cacertfile(path) do
-    if Application.get_env(:mua, :persistent_term) do
-      case :persistent_term.get({:mua, {:cacertfile, path}}, :error) do
-        {:ok, cacerts} ->
-          cacerts
-
-        :error ->
-          cacerts = decode_cacertfile(path)
-          :persistent_term.put({:mua, {:cacertfile, path}}, {:ok, cacerts})
-          cacerts
-      end
-    else
-      decode_cacertfile(path)
-    end
-  end
-
-  defp decode_cacertfile(path) do
-    File.read!(path)
-    |> :public_key.pem_decode()
-    |> Enum.filter(&match?(certificate(signature: :not_encrypted), &1))
-    |> Enum.map(&:public_key.pem_entry_decode/1)
-  end
-
-  defp decode_cacerts(certs) do
-    Enum.map(certs, fn
-      cert when is_binary(cert) -> :public_key.pkix_decode_cert(cert, :plain)
-      {:cert, _, otp_certificate} -> otp_certificate
-    end)
-  end
-
-  def partial_chain(cacerts, certs) do
-    # TODO: Shim this with OTP 21.1 implementation?
-
-    certs =
-      certs
-      |> Enum.map(&{&1, :public_key.pkix_decode_cert(&1, :plain)})
-      |> Enum.drop_while(&cert_expired?/1)
-
-    trusted =
-      Enum.find_value(certs, fn {der, cert} ->
-        trusted? =
-          Enum.find(cacerts, fn cacert ->
-            extract_public_key_info(cacert) == extract_public_key_info(cert)
-          end)
-
-        if trusted?, do: der
-      end)
-
-    if trusted do
-      {:trusted_ca, trusted}
-    else
-      :unknown_ca
-    end
-  end
-
-  defp cert_expired?({_der, cert}) do
-    now = DateTime.utc_now()
-    {not_before, not_after} = extract_validity(cert)
-
-    DateTime.compare(now, not_before) == :lt or
-      DateTime.compare(now, not_after) == :gt
-  end
-
-  defp extract_validity(cert) do
-    {:Validity, not_before, not_after} =
-      cert
-      |> certificate(:tbsCertificate)
-      |> tbs_certificate(:validity)
-
-    {to_datetime!(not_before), to_datetime!(not_after)}
-  end
-
-  defp extract_public_key_info(cert) do
-    cert
-    |> certificate(:tbsCertificate)
-    |> tbs_certificate(:subjectPublicKeyInfo)
-  end
-
-  defp to_datetime!({:utcTime, time}) do
-    "20#{time}"
-    |> to_datetime!()
-  end
-
-  defp to_datetime!({:generalTime, time}) do
-    time
-    |> to_string()
-    |> to_datetime!()
-  end
-
-  defp to_datetime!(
-         <<year::binary-size(4), month::binary-size(2), day::binary-size(2), hour::binary-size(2),
-           minute::binary-size(2), second::binary-size(2), "Z"::binary>>
-       ) do
-    {:ok, datetime, _} =
-      DateTime.from_iso8601("#{year}-#{month}-#{day}T#{hour}:#{minute}:#{second}Z")
-
-    datetime
-  end
-
-  defp raise_on_missing_castore! do
-    Code.ensure_loaded?(CAStore) ||
+  if Code.ensure_loaded?(CAStore) do
+    defp default_cacertfile!, do: CAStore.file_path()
+  else
+    defp default_cacertfile! do
       raise """
       default CA trust store not available; please add `:castore` to your project's \
       dependencies or specify the trust store using the :cacertfile/:cacerts option \
@@ -278,6 +177,7 @@ defmodule Mua.SSL do
 
       See: https://www.erlang.org/blog/my-otp-25-highlights/#ca-certificates-can-be-fetched-from-the-os-standard-place
       """
+    end
   end
 
   @doc false

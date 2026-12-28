@@ -92,6 +92,16 @@ message =
 :ok = Mua.close(socket)
 ```
 
+## TLS and socket options
+
+For implicit TLS, pass `protocol: :ssl` and the server's TLS port to `Mua.easy_send/5`. With the default TCP connection, Mua upgrades to TLS only if the server advertises `STARTTLS`. Use `:ssl` for TLS options in either case and `:tcp` for the initial TCP connection.
+
+Mua verifies the server name and certificate chain by default. It uses the operating system's trusted roots when available on OTP 25 or later and falls back to the optional `castore` dependency. For a private CA, pass its root in `:cacerts` or `:cacertfile`. OTP manages the certificate file cache. If you need to trust a specific intermediate CA without its root, pass an explicit [`:partial_chain` callback](https://www.erlang.org/doc/apps/ssl/ssl.html#t:anchor_fun/0).
+
+When connecting to an IP tuple, set `:hostname` in the TLS options to the name on the server certificate. IP literals use their own address family. For hostnames, `inet6: true` tries IPv6 first. Add `inet4: false` to disable IPv4 fallback.
+
+TCP and TLS writes have a 30-second timeout by default. You can override `:send_timeout` and `:send_timeout_close`. An upgrade inherits the TCP send options unless you override them in `:ssl`.
+
 ## Tests
 
 Run `mix deps.get` and `mix test` for the local tests. With Mailpit running as shown above, run `mix test --include mailpit` to include the SMTP integration tests used in CI.

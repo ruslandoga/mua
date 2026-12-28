@@ -12,16 +12,23 @@ defmodule Mua do
   @type error :: {:error, Mua.SMTPError.t() | Mua.TransportError.t()}
   @type auth_method :: :login | :plain
   @type auth_credentials :: [username: String.t(), password: String.t()]
+  @type address_option ::
+          {:inet4, boolean()} | {:inet6, boolean()} | {:inet_backend, :inet | :socket}
+  @type tcp_option :: :gen_tcp.connect_option() | address_option()
+  @type tls_option :: :ssl.tls_client_option() | tcp_option() | {:hostname, String.t()}
   @type option ::
           {:timeout, timeout}
           | {:mx, boolean}
           | {:protocol, :tcp | :ssl}
           | {:auth, auth_credentials}
           | {:port, :inet.port_number()}
-          | {:tcp, [:gen_tcp.connect_option()]}
-          | {:ssl, [:ssl.tls_client_option()]}
+          | {:tcp, [tcp_option()]}
+          | {:ssl, [tls_option()]}
 
   @default_timeout :timer.seconds(30)
+
+  # gen_tcp returns a port with the inet backend and an $inet tuple with the socket backend.
+  defguardp is_tcp(socket) when is_port(socket) or elem(socket, 0) == :"$inet"
 
   # We use lettre's limit for the whole reply because some servers send
   # lines longer than the 512 bytes specified in RFC 5321.
@@ -128,11 +135,10 @@ defmodule Mua do
     ssl_opts = opts[:ssl] || []
     auth_creds = opts[:auth]
 
-    with {:ok, socket, _banner} <- connect(proto, host, port, sock_opts, timeout) do
+    with {:ok, socket, _banner} <- connect(proto, host, port, sock_opts, timeout),
+         {:ok, socket, exts} <- greet(socket, host, helo, ssl_opts, timeout) do
       try do
-        with {:ok, exts} <- ehlo_or_helo(socket, helo, timeout),
-             {:ok, socket, exts} <- maybe_starttls(socket, exts, host, helo, ssl_opts, timeout),
-             :ok <- maybe_auth(exts, socket, auth_creds, timeout),
+        with :ok <- maybe_auth(exts, socket, auth_creds, timeout),
              :ok <- mail_from(socket, sender, timeout),
              :ok <- many_rcpt_to(recipients, socket, timeout),
              {:ok, _receipt} = ok <- data(socket, message, timeout) do
@@ -158,24 +164,19 @@ defmodule Mua do
          do: {:ok, []}
   end
 
-  @spec maybe_starttls(
-          socket,
-          extensions,
-          host :: String.t(),
-          helo :: String.t(),
-          opts :: [:ssl.tls_client_option()],
-          timeout
-        ) :: {:ok, socket, extensions} | error
-        when extensions: [String.t()]
-  defp maybe_starttls(socket, extensions, host, helo, opts, timeout) do
-    if is_port(socket) and "STARTTLS" in extensions do
-      with {:ok, socket} <- starttls(socket, host, opts, timeout),
-           {:ok, extensions} <- ehlo_or_helo(socket, helo, timeout) do
-        {:ok, socket, extensions}
+  # STARTTLS replaces the socket. Return the active one for delivery and cleanup.
+  defp greet(socket, host, helo, ssl_opts, timeout) do
+    close_on_error(socket, fn ->
+      with {:ok, exts} <- ehlo_or_helo(socket, helo, timeout) do
+        if is_tcp(socket) and "STARTTLS" in exts do
+          with {:ok, tls} <- starttls(socket, host, ssl_opts, timeout) do
+            greet(tls, host, helo, ssl_opts, timeout)
+          end
+        else
+          {:ok, socket, exts}
+        end
       end
-    else
-      {:ok, socket, extensions}
-    end
+    end)
   end
 
   @spec maybe_auth([String.t()], socket, keyword | nil, timeout) :: :ok | error
@@ -189,48 +190,93 @@ defmodule Mua do
   @doc """
   Connects to an SMTP server and receives its banner.
 
+  IP addresses use their own address family. For hostnames, set `:inet6` to
+  `true` to try IPv6 first. Set `:inet4` to `false` to disable the fallback.
+  When connecting to an IP tuple with TLS, pass the server name in `:hostname`.
+
+  By default, a write times out after 30 seconds and closes the socket.
+  Use `:send_timeout` and `:send_timeout_close` to set the socket options.
+
       {:ok, socket, _banner} = connect(:tcp, host, _port = 25)
       {:ok, socket, _banner} = connect(:ssl, host, _port = 465, versions: [:"tlsv1.3"])
 
   """
-  @spec connect(:tcp, host, :inet.port_number(), [:gen_tcp.connect_option()], timeout) ::
+  @spec connect(:tcp, host, :inet.port_number(), [tcp_option()], timeout) ::
           {:ok, :gen_tcp.socket(), banner :: String.t()} | error
-  @spec connect(:ssl, host, :inet.port_number(), [:ssl.tls_client_option()], timeout) ::
+  @spec connect(:ssl, host, :inet.port_number(), [tls_option()], timeout) ::
           {:ok, :ssl.sslsocket(), banner :: String.t()} | error
   def connect(protocol, host, port, opts \\ [], timeout \\ @default_timeout) do
-    inet6? = Keyword.get(opts, :inet6, false)
-    opts = socket_opts(opts)
-
-    {transport_mod, opts} =
-      case protocol do
-        :tcp ->
-          # TCP can truncate lines that do not fit in the receive buffer.
-          requested_buffer = Keyword.get(opts, :buffer, 0)
-          packet_size = Keyword.fetch!(opts, :packet_size)
-          buffer = max(requested_buffer, packet_size)
-          {:gen_tcp, Keyword.put(opts, :buffer, buffer)}
-
-        :ssl ->
-          {:ssl, Mua.SSL.opts(host, opts)}
-      end
-
     address = if is_binary(host), do: String.to_charlist(host), else: host
+    {backend, opts} = Keyword.split(opts, [:inet_backend])
+    {transport, connect_opts} = connect_options(protocol, host, opts)
 
-    connect_result =
-      if inet6? do
-        case transport_mod.connect(address, port, [:inet6 | opts], timeout) do
-          {:ok, _socket} = ok -> ok
-          _error -> transport_mod.connect(address, port, opts, timeout)
+    connect = fn family ->
+      # gen_tcp requires :inet_backend first. Before ssl 11.6 (OTP 28.5),
+      # ssl reversed the socket options before forwarding them to gen_tcp.
+      options =
+        if backend != [] and protocol == :ssl and Mua.SSL.version() < [11, 6] do
+          family ++ connect_opts ++ backend
+        else
+          backend ++ family ++ connect_opts
         end
-      else
-        transport_mod.connect(address, port, opts, timeout)
-      end
 
-    case connect_result do
-      {:ok, socket} -> recv_banner(socket, timeout)
+      transport.connect(address, port, options, timeout)
+    end
+
+    case connect_address(address, opts, connect) do
+      {:ok, socket} -> close_on_error(socket, fn -> recv_banner(socket, timeout) end)
       {:error, reason} -> transport_error(reason)
     end
   end
+
+  defp connect_options(protocol, host, opts) do
+    opts =
+      opts
+      |> socket_opts()
+      |> Keyword.put_new(:send_timeout, @default_timeout)
+      |> Keyword.put_new(:send_timeout_close, true)
+
+    case protocol do
+      :tcp ->
+        # TCP can truncate lines that do not fit in the receive buffer.
+        buffer = max(Keyword.get(opts, :buffer, 0), Keyword.fetch!(opts, :packet_size))
+        {:gen_tcp, opts |> Keyword.delete(:hostname) |> Keyword.put(:buffer, buffer)}
+
+      :ssl ->
+        {:ssl, Mua.SSL.opts(host, opts)}
+    end
+  end
+
+  defp connect_address(address, opts, connect) do
+    inet6? = Keyword.get(opts, :inet6, false)
+    inet4? = Keyword.get(opts, :inet4, true)
+
+    case address_family(address) do
+      :hostname when inet6? ->
+        case connect.([:inet6]) do
+          {:error, _} when inet4? -> connect.([])
+          result -> result
+        end
+
+      :hostname ->
+        connect.([])
+
+      family ->
+        connect.([family])
+    end
+  end
+
+  defp address_family(address) when tuple_size(address) == 4, do: :inet
+  defp address_family(address) when tuple_size(address) == 8, do: :inet6
+
+  defp address_family(address) when is_list(address) do
+    case :inet.parse_strict_address(address) do
+      {:ok, ip} -> address_family(ip)
+      {:error, _} -> :hostname
+    end
+  end
+
+  defp address_family(_address), do: :hostname
 
   defp recv_banner(socket, timeout) do
     with {:ok, received} <- recv_all(socket, timeout) do
@@ -239,7 +285,6 @@ defmodule Mua do
           {:ok, socket, IO.iodata_to_binary(lines)}
 
         [code | lines] ->
-          :ok = close(socket)
           smtp_error(code, lines)
       end
     end
@@ -253,7 +298,7 @@ defmodule Mua do
         _ -> @max_reply_bytes
       end
 
-    opts = Keyword.drop(opts, [:timeout, :inet6, :mode, :active, :packet, :packet_size])
+    opts = Keyword.drop(opts, [:timeout, :inet4, :inet6, :mode, :active, :packet, :packet_size])
     [mode: :binary, active: false, packet: :line, packet_size: packet_size] ++ opts
   end
 
@@ -264,7 +309,7 @@ defmodule Mua do
 
   """
   @spec close(socket) :: :ok | {:error, Mua.TransportError.t()}
-  def close(socket) when is_port(socket), do: :gen_tcp.close(socket)
+  def close(socket) when is_tcp(socket), do: :gen_tcp.close(socket)
 
   def close(socket) do
     case :ssl.close(socket) do
@@ -336,25 +381,31 @@ defmodule Mua do
   end
 
   @doc """
-  Sends `STARTTLS` extension command and starts TLS session negotiation.
+  Sends `STARTTLS` and upgrades the TCP socket to TLS.
+
+  Mua builds the TLS options before sending the command. If the server
+  accepts the upgrade and negotiation fails, Mua closes the socket.
 
       {:ok, sslsocket} = starttls(socket, host, versions: [:"tlsv1.3"], middlebox_comp_mode: false)
 
   """
-  @spec starttls(:ssl.socket(), host, [:ssl.tls_client_option()], timeout) ::
+  @spec starttls(:gen_tcp.socket(), host, [tls_option()], timeout) ::
           {:ok, :ssl.sslsocket()} | error
-  def starttls(socket, address, opts \\ [], timeout \\ @default_timeout) when is_port(socket) do
+  def starttls(socket, address, opts \\ [], timeout \\ @default_timeout) when is_tcp(socket) do
+    ssl_opts = Mua.SSL.opts(address, socket_opts(opts))
+    send_opts = Keyword.take(opts, [:send_timeout, :send_timeout_close])
+
     with {:ok, response} <- request(socket, "STARTTLS\r\n", timeout) do
       case response do
         [220 | _lines] ->
-          ssl_opts = Mua.SSL.opts(address, socket_opts(opts))
-
-          with :ok <- :inet.setopts(socket, active: false),
-               {:ok, _socket} = ok <- :ssl.connect(socket, ssl_opts, timeout) do
-            ok
-          else
-            {:error, reason} -> close_with_error(socket, reason)
-          end
+          close_on_error(socket, fn ->
+            with :ok <- :inet.setopts(socket, [active: false] ++ send_opts),
+                 {:ok, _tls} = ok <- :ssl.connect(socket, ssl_opts, timeout) do
+              ok
+            else
+              {:error, reason} -> transport_error(reason)
+            end
+          end)
 
         [code | lines] ->
           smtp_error(code, lines)
@@ -559,7 +610,7 @@ defmodule Mua do
 
   @compile inline: [send: 2]
   defp send(socket, data) do
-    transport_mod = if is_port(socket), do: :gen_tcp, else: :ssl
+    transport_mod = if is_tcp(socket), do: :gen_tcp, else: :ssl
 
     case transport_mod.send(socket, data) do
       :ok -> :ok
@@ -568,7 +619,7 @@ defmodule Mua do
   end
 
   @compile inline: [recv: 3]
-  defp recv(socket, size, timeout) when is_port(socket), do: :gen_tcp.recv(socket, size, timeout)
+  defp recv(socket, size, timeout) when is_tcp(socket), do: :gen_tcp.recv(socket, size, timeout)
   defp recv(socket, size, timeout), do: :ssl.recv(socket, size, timeout)
 
   defp recv_all(socket, timeout) do
@@ -609,6 +660,21 @@ defmodule Mua do
       {:error, {:invalid_packet, _}} -> close_with_error(socket, :reply_too_large)
       {:error, reason} -> close_with_error(socket, reason)
     end
+  end
+
+  defp close_on_error(socket, setup) do
+    case setup.() do
+      {:error, _} = error ->
+        _ = close(socket)
+        error
+
+      result ->
+        result
+    end
+  catch
+    kind, reason ->
+      _ = close(socket)
+      :erlang.raise(kind, reason, __STACKTRACE__)
   end
 
   defp close_with_error(socket, reason) do
