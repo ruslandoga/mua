@@ -3,6 +3,7 @@
 ## Unreleased
 
 - fix SMTP command injection through envelope addresses (CVE-2026-151200)
+- fix unbounded memory use when reading multiline SMTP replies ([GHSA-gv95-975c-m752](https://github.com/ruslandoga/mua/security/advisories/GHSA-gv95-975c-m752))
 
 ## v0.2.6 (2025-12-07)
 
