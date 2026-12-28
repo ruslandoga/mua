@@ -37,6 +37,22 @@ defmodule MuaTest do
       assert {:error, :timeout} = :gen_tcp.accept(ctx.listener, 0)
     end
 
+    test "invalid TLS options fail before sending STARTTLS", ctx do
+      {:ok, socket} = :gen_tcp.connect(ctx.host, ctx.port, mode: :binary, active: false)
+      {:ok, peer} = :gen_tcp.accept(ctx.listener)
+
+      assert_raise ArgumentError, ~r/no supported default cipher suites/, fn ->
+        Mua.starttls(socket, "localhost", [versions: [:"tlsv1.1"]], 1000)
+      end
+
+      assert_raise ArgumentError, ~r/complete TLS handshake/, fn ->
+        Mua.starttls(socket, "localhost", [handshake: :hello], 1000)
+      end
+
+      :ok = :gen_tcp.shutdown(socket, :write)
+      assert {:error, :closed} = :gen_tcp.recv(peer, 0, 1000)
+    end
+
     test "low-level commands reject line breaks without writing to the socket", ctx do
       {:ok, socket} = :gen_tcp.connect(ctx.host, ctx.port, mode: :binary, active: false)
       {:ok, peer} = :gen_tcp.accept(ctx.listener)
@@ -133,12 +149,44 @@ defmodule MuaTest do
     assert Exception.message(Mua.SMTPError.exception(code: 123, lines: ["a\n", "b"])) == "a\nb"
   end
 
+  test "default cipher suites match the requested TLS versions" do
+    host = "smtp.example.com"
+    tls12 = Mua.SSL.opts(host, versions: [:"tlsv1.2"])[:ciphers]
+    tls13 = Mua.SSL.opts(host, versions: [:"tlsv1.3"])[:ciphers]
+
+    assert Mua.SSL.opts(host)[:ciphers] == tls13 ++ tls12
+    assert Enum.any?(tls12, &(&1.key_exchange == :ecdhe_rsa))
+    assert Enum.any?(tls12, &(&1.key_exchange == :ecdhe_ecdsa))
+    assert Enum.any?(tls13, &(&1.cipher == :aes_128_gcm))
+
+    assert tls12 -- :ssl.cipher_suites(:default, :"tlsv1.2") == []
+    assert tls13 -- :ssl.cipher_suites(:exclusive, :"tlsv1.3") == []
+
+    for suite <- tls12 do
+      assert suite.key_exchange in [:ecdhe_rsa, :ecdhe_ecdsa]
+      assert suite.mac == :aead
+    end
+
+    refute Enum.any?(tls12 ++ tls13, &(&1.cipher in [:aes_128_ccm_8, :aes_256_ccm_8]))
+  end
+
+  test "explicit cipher and trust options take precedence" do
+    opts = [
+      ciphers: [~c"TLS_AES_128_GCM_SHA256"],
+      cacertfile: "custom.pem",
+      partial_chain: fn _ -> :unknown_ca end
+    ]
+
+    actual = Mua.SSL.opts("smtp.example.com", opts)
+    assert Keyword.take(actual, Keyword.keys(opts)) == opts
+    refute Keyword.has_key?(actual, :cacerts)
+  end
+
   if System.otp_release() >= "25" do
     test "default ssl opts post v25" do
       assert [
                {:ciphers, _},
                {:customize_hostname_check, [match_fun: match_fun]},
-               {:partial_chain, partial_chain},
                {:cacerts, cacerts},
                {:server_name_indication, ~c"smtp.gmail.com"},
                {:versions, [:"tlsv1.3", :"tlsv1.2"]},
@@ -153,8 +201,6 @@ defmodule MuaTest do
                ":public_key.pkix_verify_hostname_match_fun/1>"
              )
 
-      assert String.ends_with?(inspect(partial_chain), "Mua.SSL.add_partial_chain_fun/1>")
-
       refute Enum.empty?(cacerts)
       assert cacerts == :public_key.cacerts_get()
     end
@@ -165,7 +211,6 @@ defmodule MuaTest do
       assert [
                {:ciphers, _},
                {:customize_hostname_check, [match_fun: match_fun]},
-               {:partial_chain, partial_chain},
                {:cacertfile, cacertfile},
                {:server_name_indication, ~c"smtp.gmail.com"},
                {:versions, [:"tlsv1.3", :"tlsv1.2"]},
@@ -180,8 +225,7 @@ defmodule MuaTest do
                ":public_key.pkix_verify_hostname_match_fun/1>"
              )
 
-      assert String.ends_with?(inspect(partial_chain), "Mua.SSL.add_partial_chain_fun/1>")
-      assert String.ends_with?(cacertfile, "/lib/castore/priv/cacerts.pem")
+      assert cacertfile == CAStore.file_path()
     end
   end
 
@@ -191,6 +235,7 @@ defmodule MuaTest do
                  fn -> Mua.SSL.opts({127, 0, 0, 1}) end
 
     opts = Mua.SSL.opts({127, 0, 0, 1}, hostname: "smtp.gmail.com")
+    refute Keyword.has_key?(opts, :hostname)
     assert Keyword.fetch!(opts, :server_name_indication) == ~c"smtp.gmail.com"
   end
 end

@@ -341,14 +341,14 @@ defmodule Mua do
       {:ok, sslsocket} = starttls(socket, host, versions: [:"tlsv1.3"], middlebox_comp_mode: false)
 
   """
-  @spec starttls(:ssl.socket(), host, [:ssl.tls_client_option()], timeout) ::
+  @spec starttls(:gen_tcp.socket(), host, [:ssl.tls_client_option()], timeout) ::
           {:ok, :ssl.sslsocket()} | error
   def starttls(socket, address, opts \\ [], timeout \\ @default_timeout) when is_port(socket) do
+    ssl_opts = Mua.SSL.opts(address, socket_opts(opts))
+
     with {:ok, response} <- request(socket, "STARTTLS\r\n", timeout) do
       case response do
         [220 | _lines] ->
-          ssl_opts = Mua.SSL.opts(address, socket_opts(opts))
-
           with :ok <- :inet.setopts(socket, active: false),
                {:ok, _socket} = ok <- :ssl.connect(socket, ssl_opts, timeout) do
             ok

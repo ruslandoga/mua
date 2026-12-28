@@ -41,21 +41,11 @@ defmodule Mua.OnlineTest do
                :ssl.connection_information(socket, [:protocol, :verify])
     end
 
-    test "ssl with cached cacertfile" do
-      prev_env = Application.get_all_env(:mua)
-      Application.put_env(:mua, :persistent_term, true)
+    test "ssl with a CA certificate file" do
+      assert {:ok, socket, _banner} =
+               Mua.connect(:ssl, "smtp.gmail.com", 465, cacertfile: CAStore.file_path())
 
-      on_exit(fn ->
-        case Keyword.fetch(prev_env, :persistent_term) do
-          {:ok, prev} -> Application.put_env(:mua, :persistent_term, prev)
-          :error -> Application.delete_env(:mua, :persistent_term)
-        end
-      end)
-
-      assert {:ok, s1, _banner} = Mua.connect(:ssl, "smtp.gmail.com", 465)
-      on_exit(fn -> Mua.close(s1) end)
-      assert {:ok, s2, _banner} = Mua.connect(:ssl, "smtp.gmail.com", 465)
-      on_exit(fn -> Mua.close(s2) end)
+      Mua.close(socket)
     end
 
     if System.otp_release() >= "25" do

@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- restrict default TLS cipher suites and let OTP validate certificate chains https://github.com/ruslandoga/mua/pull/62
+
 ## v0.2.7 (2026-12-28)
 
 - fix SMTP command injection through envelope addresses (CVE-2026-151200) https://github.com/ruslandoga/mua/security/advisories/GHSA-59qv-mg23-vqxc
