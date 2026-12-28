@@ -1,7 +1,7 @@
 defmodule Mua.MixProject do
   use Mix.Project
 
-  @version "0.2.6"
+  @version "0.2.7"
   @repo_url "https://github.com/ruslandoga/mua"
 
   def project do
