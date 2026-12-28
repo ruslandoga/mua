@@ -1,5 +1,5 @@
-# Based on Mint.Core.Transport.SSL
-# https://github.com/elixir-mint/mint/blob/371f4d7bffc26a779ac7675ae75f89d17519bfa9/lib/mint/core/transport/ssl.ex
+# Adapted from Mint.Core.Transport.SSL at 371f4d7. Compare with Mint 1.12.1.
+# https://github.com/elixir-mint/mint/blob/v1.12.1/lib/mint/core/transport/ssl.ex
 defmodule Mua.SSL do
   @moduledoc false
   require Record
