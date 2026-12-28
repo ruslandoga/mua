@@ -1,0 +1,99 @@
+name: ci
+
+on:
+  pull_request:
+  workflow_dispatch:
+  push:
+    branches: [master]
+  schedule:
+    - cron: "42 10 * * *"
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: "test (Elixir ${{ matrix.elixir }} / OTP ${{ matrix.otp }}${{ matrix.checks && ' / Dialyzer / Lint' || '' }})"
+    # Keep OTP 24 coverage: Ubuntu 26.04 has no prebuilt OTP 24 packages.
+    runs-on: ubuntu-24.04
+
+    env:
+      MIX_ENV: test
+
+    services:
+      mailpit:
+        image: axllent/mailpit:latest
+        ports:
+          - 1025:1025
+          - 8025:8025
+        env:
+          MP_SMTP_AUTH_ACCEPT_ANY: 1
+          MP_SMTP_AUTH_ALLOW_INSECURE: 1
+
+    strategy:
+      # https://hexdocs.pm/elixir/compatibility-and-deprecations.html#between-elixir-and-erlang-otp
+      matrix:
+        include:
+          - elixir: "1.13"
+            otp: "24"
+          - elixir: "1.17"
+            otp: "26"
+          - elixir: "1.18"
+            otp: "27"
+          - elixir: "1.20"
+            otp: "28"
+          # Test the latest releases with all static checks.
+          - elixir: ">0"
+            otp: ">0"
+            checks: true
+
+    steps:
+      - uses: actions/checkout@v7
+
+      - id: beam
+        uses: erlef/setup-beam@v1
+        with:
+          elixir-version: ${{ matrix.elixir }}
+          otp-version: ${{ matrix.otp }}
+
+      - name: Cache dependencies
+        uses: actions/cache@v6
+        with:
+          path: deps
+          key: deps-${{ steps.beam.outputs.elixir-version }}-${{ steps.beam.outputs.otp-version }}-${{ hashFiles('mix.lock') }}
+
+      - run: mix deps.get --only "$MIX_ENV"
+        if: ${{ !matrix.checks }}
+
+      - name: Check mix.lock
+        if: matrix.checks
+        run: |
+          mix deps.get --check-locked
+          mix deps.unlock --check-unused
+
+      - run: mix compile --warnings-as-errors
+
+      - run: mix format --check-formatted
+        if: matrix.checks
+
+      - uses: crate-ci/typos@v1.53.0
+        if: matrix.checks
+
+      - run: mix test --include mailpit
+        if: ${{ !matrix.checks || github.event_name == 'schedule' }}
+
+      - run: mix coveralls.github --include mailpit
+        if: matrix.checks && github.event_name != 'schedule'
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Cache Dialyzer PLTs
+        if: matrix.checks
+        uses: actions/cache@v6
+        with:
+          path: plts
+          key: plts-${{ steps.beam.outputs.elixir-version }}-${{ steps.beam.outputs.otp-version }}-${{ hashFiles('mix.lock') }}
+          restore-keys: plts-${{ steps.beam.outputs.elixir-version }}-${{ steps.beam.outputs.otp-version }}-
+
+      - run: mix dialyzer --format github
+        if: matrix.checks

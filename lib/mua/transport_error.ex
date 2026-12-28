@@ -4,6 +4,8 @@ defmodule Mua.TransportError do
   @moduledoc """
   Represents an error with the transport used by an SMTP connection.
 
+  Mua closes the connection on a transport error.
+
   Contains the following fields:
 
     - `:reason` - a term representing the error reason. The value of this field
@@ -13,6 +15,9 @@ defmodule Mua.TransportError do
 
         - `:closed` - if the connection has been closed.
 
+        - `:reply_too_large` - if an SMTP reply exceeds the size limit. Mua
+          does not try another MX host.
+
         - `t::inet.posix/0` - if there's any other error with the socket,
           such as `:econnrefused` or `:nxdomain`.
 
@@ -20,7 +25,9 @@ defmodule Mua.TransportError do
 
   """
 
-  @type t :: %__MODULE__{reason: :timeout | :closed | :inet.posix() | :ssl.error_alert()}
+  @type t :: %__MODULE__{
+          reason: :timeout | :closed | :reply_too_large | :inet.posix() | :ssl.error_alert()
+        }
   defexception [:reason]
 
   def message(%__MODULE__{reason: reason}) do
@@ -29,6 +36,7 @@ defmodule Mua.TransportError do
 
   defp format_reason(:closed), do: "socket closed"
   defp format_reason(:timeout), do: "timeout"
+  defp format_reason(:reply_too_large), do: "SMTP reply is too large"
 
   # :ssl.format_error/1 falls back to :inet.format_error/1 when the error is not an SSL-specific
   # error (at least since OTP 19+), so we can just use that.

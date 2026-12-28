@@ -1,5 +1,24 @@
 # Changelog
 
+## Unreleased
+
+## v0.2.7 (2026-12-28)
+
+- fix SMTP command injection through envelope addresses (CVE-2026-151200) https://github.com/ruslandoga/mua/security/advisories/GHSA-59qv-mg23-vqxc
+- fix unbounded memory use when reading multiline SMTP replies https://github.com/ruslandoga/mua/security/advisories/GHSA-gv95-975c-m752
+
+## v0.2.6 (2025-12-07)
+
+- fix some type specs, add dialyzer to ci https://github.com/ruslandoga/mua/pull/80
+
+## v0.2.5 (2025-08-25)
+
+- stop sending double `EHLO` on SSL connections https://github.com/ruslandoga/mua/pull/77
+
+## v0.2.4 (2024-11-09)
+
+- implement dot stuffing https://github.com/ruslandoga/mua/pull/66
+
 ## v0.2.3 (2024-07-12)
 
 - remove unused `guess_sender_hostname/0` https://github.com/ruslandoga/mua/pull/48

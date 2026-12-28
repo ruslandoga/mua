@@ -174,7 +174,7 @@ defmodule Mua.OnlineTest do
       assert Exception.message(error) =~
                """
                530-5.7.0 Authentication Required. For more information, go to\r
-               530 5.7.0  https://support.google.com/mail/?p=WantAuthError\
+               530 5.7.0  https://support.google.com/accounts/troubleshooter/2402620\
                """
     end
 
@@ -194,7 +194,7 @@ defmodule Mua.OnlineTest do
       assert Exception.message(error) =~
                """
                530-5.7.0 Authentication Required. For more information, go to\r
-               530 5.7.0  https://support.google.com/mail/?p=WantAuthError\
+               530 5.7.0  https://support.google.com/accounts/troubleshooter/2402620\
                """
     end
 
@@ -248,5 +248,21 @@ defmodule Mua.OnlineTest do
                "530 Authentication required\r\n"
              ]
     end
+  end
+
+  # https://github.com/ruslandoga/mua/issues/76
+  test "smtp.ionos.de" do
+    assert {:error, %Mua.SMTPError{code: 535} = error} =
+             Mua.easy_send(
+               "smtp.ionos.de",
+               "mua@github.com",
+               _rcpt_to = [],
+               "this is an invalid test message from https://github.com/ruslandoga/mua",
+               port: 465,
+               protocol: :ssl,
+               auth: [username: "username", password: "password"]
+             )
+
+    assert Exception.message(error) == "535 Authentication credentials invalid\r\n"
   end
 end
