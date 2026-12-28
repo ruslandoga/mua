@@ -133,6 +133,55 @@ defmodule MuaTest do
     assert Exception.message(Mua.SMTPError.exception(code: 123, lines: ["a\n", "b"])) == "a\nb"
   end
 
+  describe "TLS cipher suites" do
+    test "TLS 1.2 uses OTP defaults with ECDHE and authenticated encryption" do
+      suites = Mua.SSL.opts("smtp.example.com", versions: [:"tlsv1.2"])[:ciphers]
+      defaults = :ssl.cipher_suites(:default, :"tlsv1.2")
+
+      assert Enum.any?(suites, &(&1.key_exchange == :ecdhe_rsa and &1.cipher == :aes_128_gcm))
+      assert Enum.any?(suites, &(&1.key_exchange == :ecdhe_ecdsa and &1.cipher == :aes_128_gcm))
+
+      for suite <- suites do
+        assert suite in defaults
+        assert suite.key_exchange in [:ecdhe_rsa, :ecdhe_ecdsa]
+        assert suite.mac == :aead
+        refute suite.cipher in [:aes_128_ccm_8, :aes_256_ccm_8]
+      end
+    end
+
+    test "TLS 1.3 uses only TLS 1.3 suites from the OTP defaults" do
+      suites = Mua.SSL.opts("smtp.example.com", versions: [:"tlsv1.3"])[:ciphers]
+      defaults = :ssl.cipher_suites(:default, :"tlsv1.3")
+      exclusive = :ssl.cipher_suites(:exclusive, :"tlsv1.3")
+
+      assert Enum.any?(suites, &(&1.cipher == :aes_128_gcm))
+
+      for suite <- suites do
+        assert suite in defaults
+        assert suite in exclusive
+        refute suite.cipher == :aes_128_ccm_8
+      end
+    end
+
+    test "the default list combines both versions without duplicates" do
+      tls13 = Mua.SSL.opts("smtp.example.com", versions: [:"tlsv1.3"])[:ciphers]
+      tls12 = Mua.SSL.opts("smtp.example.com", versions: [:"tlsv1.2"])[:ciphers]
+
+      assert Mua.SSL.opts("smtp.example.com")[:ciphers] == tls13 ++ tls12
+    end
+
+    test "an explicit cipher list takes precedence" do
+      suites = [~c"TLS_AES_128_GCM_SHA256"]
+      assert Mua.SSL.opts("smtp.example.com", ciphers: suites)[:ciphers] == suites
+    end
+
+    test "raises when the requested versions have no matching suites" do
+      assert_raise ArgumentError, ~r/no supported default cipher suites/, fn ->
+        Mua.SSL.opts("smtp.example.com", versions: [:"tlsv1.1"])
+      end
+    end
+  end
+
   if System.otp_release() >= "25" do
     test "default ssl opts post v25" do
       assert [

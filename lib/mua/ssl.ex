@@ -1,287 +1,8 @@
-# copied from Mint.Core.Transport.SSL
+# Based on Mint.Core.Transport.SSL
 # https://github.com/elixir-mint/mint/blob/371f4d7bffc26a779ac7675ae75f89d17519bfa9/lib/mint/core/transport/ssl.ex
 defmodule Mua.SSL do
   @moduledoc false
   require Record
-
-  # From RFC7540 appendix A
-  @blocked_ciphers MapSet.new([
-                     {:null, :null, :null},
-                     {:rsa, :null, :md5},
-                     {:rsa, :null, :sha},
-                     {:rsa_export, :rc4_40, :md5},
-                     {:rsa, :rc4_128, :md5},
-                     {:rsa, :rc4_128, :sha},
-                     {:rsa_export, :rc2_cbc_40, :md5},
-                     {:rsa, :idea_cbc, :sha},
-                     {:rsa_export, :des40_cbc, :sha},
-                     {:rsa, :des_cbc, :sha},
-                     {:rsa, :"3des_ede_cbc", :sha},
-                     {:dh_dss_export, :des40_cbc, :sha},
-                     {:dh_dss, :des_cbc, :sha},
-                     {:dh_dss, :"3des_ede_cbc", :sha},
-                     {:dh_rsa_export, :des40_cbc, :sha},
-                     {:dh_rsa, :des_cbc, :sha},
-                     {:dh_rsa, :"3des_ede_cbc", :sha},
-                     {:dhe_dss_export, :des40_cbc, :sha},
-                     {:dhe_dss, :des_cbc, :sha},
-                     {:dhe_dss, :"3des_ede_cbc", :sha},
-                     {:dhe_rsa_export, :des40_cbc, :sha},
-                     {:dhe_rsa, :des_cbc, :sha},
-                     {:dhe_rsa, :"3des_ede_cbc", :sha},
-                     {:dh_anon_export, :rc4_40, :md5},
-                     {:dh_anon, :rc4_128, :md5},
-                     {:dh_anon_export, :des40_cbc, :sha},
-                     {:dh_anon, :des_cbc, :sha},
-                     {:dh_anon, :"3des_ede_cbc", :sha},
-                     {:krb5, :des_cbc, :sha},
-                     {:krb5, :"3des_ede_cbc", :sha},
-                     {:krb5, :rc4_128, :sha},
-                     {:krb5, :idea_cbc, :sha},
-                     {:krb5, :des_cbc, :md5},
-                     {:krb5, :"3des_ede_cbc", :md5},
-                     {:krb5, :rc4_128, :md5},
-                     {:krb5, :idea_cbc, :md5},
-                     {:krb5_export, :des_cbc_40, :sha},
-                     {:krb5_export, :rc2_cbc_40, :sha},
-                     {:krb5_export, :rc4_40, :sha},
-                     {:krb5_export, :des_cbc_40, :md5},
-                     {:krb5_export, :rc2_cbc_40, :md5},
-                     {:krb5_export, :rc4_40, :md5},
-                     {:psk, :null, :sha},
-                     {:dhe_psk, :null, :sha},
-                     {:rsa_psk, :null, :sha},
-                     {:rsa, :aes_128_cbc, :sha},
-                     {:dh_dss, :aes_128_cbc, :sha},
-                     {:dh_rsa, :aes_128_cbc, :sha},
-                     {:dhe_dss, :aes_128_cbc, :sha},
-                     {:dhe_rsa, :aes_128_cbc, :sha},
-                     {:dh_anon, :aes_128_cbc, :sha},
-                     {:rsa, :aes_256_cbc, :sha},
-                     {:dh_dss, :aes_256_cbc, :sha},
-                     {:dh_rsa, :aes_256_cbc, :sha},
-                     {:dhe_dss, :aes_256_cbc, :sha},
-                     {:dhe_rsa, :aes_256_cbc, :sha},
-                     {:dh_anon, :aes_256_cbc, :sha},
-                     {:rsa, :null, :sha256},
-                     {:rsa, :aes_128_cbc, :sha256},
-                     {:rsa, :aes_256_cbc, :sha256},
-                     {:dh_dss, :aes_128_cbc, :sha256},
-                     {:dh_rsa, :aes_128_cbc, :sha256},
-                     {:dhe_dss, :aes_128_cbc, :sha256},
-                     {:rsa, :camellia_128_cbc, :sha},
-                     {:dh_dss, :camellia_128_cbc, :sha},
-                     {:dh_rsa, :camellia_128_cbc, :sha},
-                     {:dhe_dss, :camellia_128_cbc, :sha},
-                     {:dhe_rsa, :camellia_128_cbc, :sha},
-                     {:dh_anon, :camellia_128_cbc, :sha},
-                     {:dhe_rsa, :aes_128_cbc, :sha256},
-                     {:dh_dss, :aes_256_cbc, :sha256},
-                     {:dh_rsa, :aes_256_cbc, :sha256},
-                     {:dhe_dss, :aes_256_cbc, :sha256},
-                     {:dhe_rsa, :aes_256_cbc, :sha256},
-                     {:dh_anon, :aes_128_cbc, :sha256},
-                     {:dh_anon, :aes_256_cbc, :sha256},
-                     {:rsa, :camellia_256_cbc, :sha},
-                     {:dh_dss, :camellia_256_cbc, :sha},
-                     {:dh_rsa, :camellia_256_cbc, :sha},
-                     {:dhe_dss, :camellia_256_cbc, :sha},
-                     {:dhe_rsa, :camellia_256_cbc, :sha},
-                     {:dh_anon, :camellia_256_cbc, :sha},
-                     {:psk, :rc4_128, :sha},
-                     {:psk, :"3des_ede_cbc", :sha},
-                     {:psk, :aes_128_cbc, :sha},
-                     {:psk, :aes_256_cbc, :sha},
-                     {:dhe_psk, :rc4_128, :sha},
-                     {:dhe_psk, :"3des_ede_cbc", :sha},
-                     {:dhe_psk, :aes_128_cbc, :sha},
-                     {:dhe_psk, :aes_256_cbc, :sha},
-                     {:rsa_psk, :rc4_128, :sha},
-                     {:rsa_psk, :"3des_ede_cbc", :sha},
-                     {:rsa_psk, :aes_128_cbc, :sha},
-                     {:rsa_psk, :aes_256_cbc, :sha},
-                     {:rsa, :seed_cbc, :sha},
-                     {:dh_dss, :seed_cbc, :sha},
-                     {:dh_rsa, :seed_cbc, :sha},
-                     {:dhe_dss, :seed_cbc, :sha},
-                     {:dhe_rsa, :seed_cbc, :sha},
-                     {:dh_anon, :seed_cbc, :sha},
-                     {:rsa, :aes_128_gcm, :sha256},
-                     {:rsa, :aes_256_gcm, :sha384},
-                     {:dh_rsa, :aes_128_gcm, :sha256},
-                     {:dh_rsa, :aes_256_gcm, :sha384},
-                     {:dh_dss, :aes_128_gcm, :sha256},
-                     {:dh_dss, :aes_256_gcm, :sha384},
-                     {:dh_anon, :aes_128_gcm, :sha256},
-                     {:dh_anon, :aes_256_gcm, :sha384},
-                     {:psk, :aes_128_gcm, :sha256},
-                     {:psk, :aes_256_gcm, :sha384},
-                     {:rsa_psk, :aes_128_gcm, :sha256},
-                     {:rsa_psk, :aes_256_gcm, :sha384},
-                     {:psk, :aes_128_cbc, :sha256},
-                     {:psk, :aes_256_cbc, :sha384},
-                     {:psk, :null, :sha256},
-                     {:psk, :null, :sha384},
-                     {:dhe_psk, :aes_128_cbc, :sha256},
-                     {:dhe_psk, :aes_256_cbc, :sha384},
-                     {:dhe_psk, :null, :sha256},
-                     {:dhe_psk, :null, :sha384},
-                     {:rsa_psk, :aes_128_cbc, :sha256},
-                     {:rsa_psk, :aes_256_cbc, :sha384},
-                     {:rsa_psk, :null, :sha256},
-                     {:rsa_psk, :null, :sha384},
-                     {:rsa, :camellia_128_cbc, :sha256},
-                     {:dh_dss, :camellia_128_cbc, :sha256},
-                     {:dh_rsa, :camellia_128_cbc, :sha256},
-                     {:dhe_dss, :camellia_128_cbc, :sha256},
-                     {:dhe_rsa, :camellia_128_cbc, :sha256},
-                     {:dh_anon, :camellia_128_cbc, :sha256},
-                     {:rsa, :camellia_256_cbc, :sha256},
-                     {:dh_dss, :camellia_256_cbc, :sha256},
-                     {:dh_rsa, :camellia_256_cbc, :sha256},
-                     {:dhe_dss, :camellia_256_cbc, :sha256},
-                     {:dhe_rsa, :camellia_256_cbc, :sha256},
-                     {:dh_anon, :camellia_256_cbc, :sha256},
-                     {:ecdh_ecdsa, :null, :sha},
-                     {:ecdh_ecdsa, :rc4_128, :sha},
-                     {:ecdh_ecdsa, :"3des_ede_cbc", :sha},
-                     {:ecdh_ecdsa, :aes_128_cbc, :sha},
-                     {:ecdh_ecdsa, :aes_256_cbc, :sha},
-                     {:ecdhe_ecdsa, :null, :sha},
-                     {:ecdhe_ecdsa, :rc4_128, :sha},
-                     {:ecdhe_ecdsa, :"3des_ede_cbc", :sha},
-                     {:ecdhe_ecdsa, :aes_128_cbc, :sha},
-                     {:ecdhe_ecdsa, :aes_256_cbc, :sha},
-                     {:ecdh_rsa, :null, :sha},
-                     {:ecdh_rsa, :rc4_128, :sha},
-                     {:ecdh_rsa, :"3des_ede_cbc", :sha},
-                     {:ecdh_rsa, :aes_128_cbc, :sha},
-                     {:ecdh_rsa, :aes_256_cbc, :sha},
-                     {:ecdhe_rsa, :null, :sha},
-                     {:ecdhe_rsa, :rc4_128, :sha},
-                     {:ecdhe_rsa, :"3des_ede_cbc", :sha},
-                     {:ecdhe_rsa, :aes_128_cbc, :sha},
-                     {:ecdhe_rsa, :aes_256_cbc, :sha},
-                     {:ecdh_anon, :null, :sha},
-                     {:ecdh_anon, :rc4_128, :sha},
-                     {:ecdh_anon, :"3des_ede_cbc", :sha},
-                     {:ecdh_anon, :aes_128_cbc, :sha},
-                     {:ecdh_anon, :aes_256_cbc, :sha},
-                     {:srp_sha, :"3des_ede_cbc", :sha},
-                     {:srp_sha_rsa, :"3des_ede_cbc", :sha},
-                     {:srp_sha_dss, :"3des_ede_cbc", :sha},
-                     {:srp_sha, :aes_128_cbc, :sha},
-                     {:srp_sha_rsa, :aes_128_cbc, :sha},
-                     {:srp_sha_dss, :aes_128_cbc, :sha},
-                     {:srp_sha, :aes_256_cbc, :sha},
-                     {:srp_sha_rsa, :aes_256_cbc, :sha},
-                     {:srp_sha_dss, :aes_256_cbc, :sha},
-                     {:ecdhe_ecdsa, :aes_128_cbc, :sha256},
-                     {:ecdhe_ecdsa, :aes_256_cbc, :sha384},
-                     {:ecdh_ecdsa, :aes_128_cbc, :sha256},
-                     {:ecdh_ecdsa, :aes_256_cbc, :sha384},
-                     {:ecdhe_rsa, :aes_128_cbc, :sha256},
-                     {:ecdhe_rsa, :aes_256_cbc, :sha384},
-                     {:ecdh_rsa, :aes_128_cbc, :sha256},
-                     {:ecdh_rsa, :aes_256_cbc, :sha384},
-                     {:ecdh_ecdsa, :aes_128_gcm, :sha256},
-                     {:ecdh_ecdsa, :aes_256_gcm, :sha384},
-                     {:ecdh_rsa, :aes_128_gcm, :sha256},
-                     {:ecdh_rsa, :aes_256_gcm, :sha384},
-                     {:ecdhe_psk, :rc4_128, :sha},
-                     {:ecdhe_psk, :"3des_ede_cbc", :sha},
-                     {:ecdhe_psk, :aes_128_cbc, :sha},
-                     {:ecdhe_psk, :aes_256_cbc, :sha},
-                     {:ecdhe_psk, :aes_128_cbc, :sha256},
-                     {:ecdhe_psk, :aes_256_cbc, :sha384},
-                     {:ecdhe_psk, :null, :sha},
-                     {:ecdhe_psk, :null, :sha256},
-                     {:ecdhe_psk, :null, :sha384},
-                     {:rsa, :aria_128_cbc, :sha256},
-                     {:rsa, :aria_256_cbc, :sha384},
-                     {:dh_dss, :aria_128_cbc, :sha256},
-                     {:dh_dss, :aria_256_cbc, :sha384},
-                     {:dh_rsa, :aria_128_cbc, :sha256},
-                     {:dh_rsa, :aria_256_cbc, :sha384},
-                     {:dhe_dss, :aria_128_cbc, :sha256},
-                     {:dhe_dss, :aria_256_cbc, :sha384},
-                     {:dhe_rsa, :aria_128_cbc, :sha256},
-                     {:dhe_rsa, :aria_256_cbc, :sha384},
-                     {:dh_anon, :aria_128_cbc, :sha256},
-                     {:dh_anon, :aria_256_cbc, :sha384},
-                     {:ecdhe_ecdsa, :aria_128_cbc, :sha256},
-                     {:ecdhe_ecdsa, :aria_256_cbc, :sha384},
-                     {:ecdh_ecdsa, :aria_128_cbc, :sha256},
-                     {:ecdh_ecdsa, :aria_256_cbc, :sha384},
-                     {:ecdhe_rsa, :aria_128_cbc, :sha256},
-                     {:ecdhe_rsa, :aria_256_cbc, :sha384},
-                     {:ecdh_rsa, :aria_128_cbc, :sha256},
-                     {:ecdh_rsa, :aria_256_cbc, :sha384},
-                     {:rsa, :aria_128_gcm, :sha256},
-                     {:rsa, :aria_256_gcm, :sha384},
-                     {:dh_rsa, :aria_128_gcm, :sha256},
-                     {:dh_rsa, :aria_256_gcm, :sha384},
-                     {:dh_dss, :aria_128_gcm, :sha256},
-                     {:dh_dss, :aria_256_gcm, :sha384},
-                     {:dh_anon, :aria_128_gcm, :sha256},
-                     {:dh_anon, :aria_256_gcm, :sha384},
-                     {:ecdh_ecdsa, :aria_128_gcm, :sha256},
-                     {:ecdh_ecdsa, :aria_256_gcm, :sha384},
-                     {:ecdh_rsa, :aria_128_gcm, :sha256},
-                     {:ecdh_rsa, :aria_256_gcm, :sha384},
-                     {:psk, :aria_128_cbc, :sha256},
-                     {:psk, :aria_256_cbc, :sha384},
-                     {:dhe_psk, :aria_128_cbc, :sha256},
-                     {:dhe_psk, :aria_256_cbc, :sha384},
-                     {:rsa_psk, :aria_128_cbc, :sha256},
-                     {:rsa_psk, :aria_256_cbc, :sha384},
-                     {:psk, :aria_128_gcm, :sha256},
-                     {:psk, :aria_256_gcm, :sha384},
-                     {:rsa_psk, :aria_128_gcm, :sha256},
-                     {:rsa_psk, :aria_256_gcm, :sha384},
-                     {:ecdhe_psk, :aria_128_cbc, :sha256},
-                     {:ecdhe_psk, :aria_256_cbc, :sha384},
-                     {:ecdhe_ecdsa, :camellia_128_cbc, :sha256},
-                     {:ecdhe_ecdsa, :camellia_256_cbc, :sha384},
-                     {:ecdh_ecdsa, :camellia_128_cbc, :sha256},
-                     {:ecdh_ecdsa, :camellia_256_cbc, :sha384},
-                     {:ecdhe_rsa, :camellia_128_cbc, :sha256},
-                     {:ecdhe_rsa, :camellia_256_cbc, :sha384},
-                     {:ecdh_rsa, :camellia_128_cbc, :sha256},
-                     {:ecdh_rsa, :camellia_256_cbc, :sha384},
-                     {:rsa, :camellia_128_gcm, :sha256},
-                     {:rsa, :camellia_256_gcm, :sha384},
-                     {:dh_rsa, :camellia_128_gcm, :sha256},
-                     {:dh_rsa, :camellia_256_gcm, :sha384},
-                     {:dh_dss, :camellia_128_gcm, :sha256},
-                     {:dh_dss, :camellia_256_gcm, :sha384},
-                     {:dh_anon, :camellia_128_gcm, :sha256},
-                     {:dh_anon, :camellia_256_gcm, :sha384},
-                     {:ecdh_ecdsa, :camellia_128_gcm, :sha256},
-                     {:ecdh_ecdsa, :camellia_256_gcm, :sha384},
-                     {:ecdh_rsa, :camellia_128_gcm, :sha256},
-                     {:ecdh_rsa, :camellia_256_gcm, :sha384},
-                     {:psk, :camellia_128_gcm, :sha256},
-                     {:psk, :camellia_256_gcm, :sha384},
-                     {:rsa_psk, :camellia_128_gcm, :sha256},
-                     {:rsa_psk, :camellia_256_gcm, :sha384},
-                     {:psk, :camellia_128_cbc, :sha256},
-                     {:psk, :camellia_256_cbc, :sha384},
-                     {:dhe_psk, :camellia_128_cbc, :sha256},
-                     {:dhe_psk, :camellia_256_cbc, :sha384},
-                     {:rsa_psk, :camellia_128_cbc, :sha256},
-                     {:rsa_psk, :camellia_256_cbc, :sha384},
-                     {:ecdhe_psk, :camellia_128_cbc, :sha256},
-                     {:ecdhe_psk, :camellia_256_cbc, :sha384},
-                     {:rsa, :aes_128, :ccm},
-                     {:rsa, :aes_256, :ccm},
-                     {:rsa, :aes_128, :ccm_8},
-                     {:rsa, :aes_256, :ccm_8},
-                     {:psk, :aes_128, :ccm},
-                     {:psk, :aes_256, :ccm},
-                     {:psk, :aes_128, :ccm_8},
-                     {:psk, :aes_256, :ccm_8}
-                   ])
 
   @default_versions [:"tlsv1.3", :"tlsv1.2"]
 
@@ -357,8 +78,32 @@ defmodule Mua.SSL do
   defp add_ciphers_opt(opts) do
     Keyword.put_new_lazy(opts, :ciphers, fn ->
       versions = opts[:versions]
-      get_ciphers_for_versions(versions)
+
+      # An empty list makes OTP fall back to its unfiltered defaults.
+      case get_ciphers_for_versions(versions) do
+        [] -> raise ArgumentError, "no supported default cipher suites for #{inspect(versions)}"
+        suites -> suites
+      end
     end)
+  end
+
+  @doc false
+  def get_ciphers_for_versions(versions) do
+    # OTP includes earlier versions in :default. TLS 1.3 suites use :any
+    # because they negotiate key exchange separately. For TLS 1.2, use
+    # ECDHE with authenticated encryption (RFC 9325, sections 4.1 and 4.2).
+    versions
+    |> Enum.flat_map(&:ssl.cipher_suites(:default, &1))
+    |> Enum.uniq()
+    |> :ssl.filter_cipher_suites(
+      key_exchange: fn
+        :any -> :"tlsv1.3" in versions
+        kex -> :"tlsv1.2" in versions and kex in [:ecdhe_rsa, :ecdhe_ecdsa]
+      end,
+      mac: &(&1 == :aead),
+      # Older OTP releases include CCM suites with shortened authentication tags.
+      cipher: &(&1 not in [:aes_128_ccm_8, :aes_256_ccm_8])
+    )
   end
 
   defp default_opts(hostname) do
@@ -521,12 +266,6 @@ defmodule Mua.SSL do
     datetime
   end
 
-  defp blocked_cipher?(%{cipher: cipher, key_exchange: kex, prf: prf}),
-    do: blocked_cipher?({kex, cipher, prf})
-
-  defp blocked_cipher?({kex, cipher, _mac, prf}), do: blocked_cipher?({kex, cipher, prf})
-  defp blocked_cipher?({_kex, _cipher, _prf} = suite), do: suite in @blocked_ciphers
-
   defp raise_on_missing_castore! do
     Code.ensure_loaded?(CAStore) ||
       raise """
@@ -547,13 +286,5 @@ defmodule Mua.SSL do
     |> List.to_string()
     |> String.split(".")
     |> Enum.map(&String.to_integer/1)
-  end
-
-  @doc false
-  def get_ciphers_for_versions(versions) do
-    versions
-    |> Enum.flat_map(&:ssl.filter_cipher_suites(:ssl.cipher_suites(:all, &1), []))
-    |> Enum.uniq()
-    |> Enum.reject(&blocked_cipher?/1)
   end
 end

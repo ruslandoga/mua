@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Mua now defaults to ECDHE with authenticated encryption for TLS 1.2 and excludes CCM suites with short tags for TLS 1.2 and 1.3. Mua may no longer connect to older servers. If no default suite matches the requested TLS versions, Mua raises `ArgumentError`. An explicit `:ciphers` option still takes precedence.
+
 ## v0.2.7 (2026-12-28)
 
 - fix SMTP command injection through envelope addresses (CVE-2026-151200) https://github.com/ruslandoga/mua/security/advisories/GHSA-59qv-mg23-vqxc
