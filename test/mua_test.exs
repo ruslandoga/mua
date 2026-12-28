@@ -1,6 +1,62 @@
 defmodule MuaTest do
   use ExUnit.Case, async: true
 
+  describe "SMTP command arguments" do
+    setup do
+      host = {127, 0, 0, 1}
+      {:ok, listener} = :gen_tcp.listen(0, mode: :binary, ip: host, active: false)
+      {:ok, port} = :inet.port(listener)
+      {:ok, host: host, port: port, listener: listener}
+    end
+
+    test "easy_send checks the entire envelope before connecting", ctx do
+      sender = "sender@example.com"
+      recipient = "recipient@example.com"
+      opts = [port: ctx.port, timeout: 100]
+
+      assert_raise ArgumentError, ~r/CR or LF/, fn ->
+        Mua.easy_send(ctx.host, sender <> "\r\n" <> recipient, [recipient], "body")
+      end
+
+      for newline <- ["\r", "\n", "\r\n"] do
+        assert_raise ArgumentError, ~r/CR or LF/, fn ->
+          Mua.easy_send(ctx.host, sender <> newline, [recipient], "body", opts)
+        end
+
+        assert_raise ArgumentError, ~r/CR or LF/, fn ->
+          Mua.easy_send(
+            ctx.host,
+            sender,
+            [recipient, "<other@example.com#{newline}>"],
+            "body",
+            opts
+          )
+        end
+      end
+
+      assert {:error, :timeout} = :gen_tcp.accept(ctx.listener, 0)
+    end
+
+    test "low-level commands reject line breaks without writing to the socket", ctx do
+      {:ok, socket} = :gen_tcp.connect(ctx.host, ctx.port, mode: :binary, active: false)
+      {:ok, peer} = :gen_tcp.accept(ctx.listener)
+
+      for command <- [&Mua.mail_from/3, &Mua.rcpt_to/3, &Mua.vrfy/3, &Mua.helo/3, &Mua.ehlo/3],
+          newline <- ["\r", "\n", "\r\n"] do
+        assert_raise ArgumentError, ~r/CR or LF/, fn ->
+          command.(socket, "example.com#{newline}", 100)
+        end
+      end
+
+      assert_raise ArgumentError, ~r/CR or LF/, fn ->
+        Mua.rcpt_to(socket, "<recipient@example.com\r\n>", 100)
+      end
+
+      :ok = :gen_tcp.shutdown(socket, :write)
+      assert {:error, :closed} = :gen_tcp.recv(peer, 0, 1000)
+    end
+  end
+
   describe "pick_auth_method/1" do
     test "no AUTH extension" do
       extensions = [

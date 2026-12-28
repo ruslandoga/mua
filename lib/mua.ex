@@ -76,6 +76,8 @@ defmodule Mua do
   @spec easy_send(String.t() | :inet.ip_address(), String.t(), [String.t()], iodata, [option]) ::
           {:ok, receipt :: String.t()} | error
   def easy_send(host, sender, recipients, message, opts \\ []) do
+    Enum.each([sender | recipients], &validate_argument!/1)
+
     [_, sender_hostname] = String.split(sender, "@")
 
     hosts =
@@ -264,6 +266,8 @@ defmodule Mua do
   """
   @spec ehlo(socket, String.t(), timeout) :: {:ok, [String.t()]} | error
   def ehlo(socket, hostname, timeout \\ @default_timeout) when is_binary(hostname) do
+    validate_argument!(hostname)
+
     with {:ok, response} <- request(socket, ["EHLO ", hostname | "\r\n"], timeout) do
       case response do
         [250, _greeting | extensions] -> {:ok, Enum.map(extensions, &__MODULE__.trim_extension/1)}
@@ -305,6 +309,8 @@ defmodule Mua do
   """
   @spec helo(socket, String.t(), timeout) :: :ok | error
   def helo(socket, hostname, timeout \\ @default_timeout) when is_binary(hostname) do
+    validate_argument!(hostname)
+
     with {:ok, response} <- request(socket, ["HELO ", hostname | "\r\n"], timeout) do
       case response do
         [250 | _lines] -> :ok
@@ -578,8 +584,17 @@ defmodule Mua do
     {:error, Mua.TransportError.exception(reason: reason)}
   end
 
+  @compile inline: [validate_argument!: 1]
+  defp validate_argument!(value) when is_binary(value) do
+    if String.contains?(value, ["\r", "\n"]) do
+      raise ArgumentError, "SMTP command arguments must not contain CR or LF"
+    end
+  end
+
   # TODO implement proper RFC2822
   defp quoteaddr(address) when is_binary(address) do
+    validate_argument!(address)
+
     if String.ends_with?(address, ">") do
       address
     else

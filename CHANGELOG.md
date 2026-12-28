@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- fix SMTP command injection through envelope addresses (CVE-2026-151200)
+
 ## v0.2.6 (2025-12-07)
 
 - fix some type specs, add dialyzer to ci https://github.com/ruslandoga/mua/pull/80
